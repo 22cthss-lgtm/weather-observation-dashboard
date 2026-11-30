@@ -13,6 +13,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # bitstring 4+ breaks pybufrkit's BUFR decoding of the ECMWF tropical tracks
+      # (fetchers/requirements.txt, docs/tropical-cyclone/design.md section 8);
+      # PR #15 (>=5) failed the Python tests. Revisit only together with pybufrkit.
+      - dependency-name: bitstring
+        versions: ['>=4']
   - package-ecosystem: github-actions
     directory: /
     schedule:
