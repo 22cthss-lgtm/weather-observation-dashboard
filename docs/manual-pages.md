@@ -1,12 +1,13 @@
 # 第一版：手動發布指定快照到 GitHub Pages
 
-> 本文保留第一次部署的背景與打包方式。現行 workflow 已加入可選的手動抓取模式、
-> 前次 Actions artifact 恢復與必填保存天數；目前操作請見 [手動更新與發布](manual-refresh-pages.md)。
+> 本文保留第一次部署的背景與打包方式。現行 workflow 已加入手動抓取模式、auto 快照恢復、
+> 前次 Actions artifact 恢復與保存天數（預設 15），自動更新改由 `weather-relay.yml` 接力控制器
+> 派出；目前操作請見 [手動更新與發布](manual-refresh-pages.md) 與 [按到期項目更新](due-refresh.md)。
 
-## 本版界線
+## 本版界線（第一版當時）
 
-只有 `workflow_dispatch` 手動觸發，不含 schedule、push、自動抓取、自動 commit、
-資料分支或 API Key。程式碼與快照分開指定；本機 `.runtime` 不會被 Actions 讀取。
+第一版只有 `workflow_dispatch` 手動觸發，不含 schedule、push、自動抓取、自動 commit、
+資料分支或 API Key（現行版本見上方說明）。程式碼與快照分開指定；本機 `.runtime` 不會被 Actions 讀取。
 本次僅準備檔案與本機驗證，尚未在 GitHub 設定／執行／發布。
 
 ## 第一次如何把本機快照交給 Actions

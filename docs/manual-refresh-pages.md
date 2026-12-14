@@ -1,17 +1,20 @@
 # 手動抓取最新資料，再發布 GitHub Pages
 
 > 本文記錄前版明確指定快照的流程。新版另加入 auto 選取與到期更新；
-> 現行政策、手動驗證及每十分鐘自動排程請見 [按到期項目更新](due-refresh.md)。
+> 現行政策、手動驗證及自動接力更新請見 [按到期項目更新](due-refresh.md)。
 
-本功能延用 `.github/workflows/pages-manual.yml`。本文保留前版 explicit 操作紀錄；目前
-另有每十分鐘 schedule，固定 auto＋refresh；手動 Run workflow 仍保留。沒有 push
-觸發、自動 commit JSON 或資料分支。目前 explicit 操作須先選 snapshot_source=explicit，
+本功能延用 `.github/workflows/pages-manual.yml`，它只有 `workflow_dispatch`。本文保留前版
+explicit 操作紀錄；目前自動更新由 `weather-relay.yml` 接力控制器約每 10 分鐘以
+workflow_dispatch 派出一次發布 run，固定 auto＋refresh＋15 天（cron 只在 weather-relay.yml，
+作中斷時的備援，見 [data-flow.md 第 13 節](data-flow.md)）；手動 Run workflow 仍保留。
+沒有 push 觸發、自動 commit JSON 或資料分支。目前 explicit 操作須先選 snapshot_source=explicit，
 資料期限依已確認政策為 15 天、狀態 7 天（2026-11-10 起）；以下早期技術範圍描述不代表可自行調整政策。
 
 ## 操作與輸入
 
 原本的 `publish` 模式繼續提供「只發布指定有效資料與新版程式」；新增 `refresh`
-模式在恢復有效資料後，呼叫原有 13 項 Fetcher（12 種圖資與雨量排行）。兩者都先
+模式在恢復有效資料後，呼叫原有 13 項 Fetcher（12 種圖資與雨量排行；現行版本另含熱帶 3 項，
+共 16 項 due 任務）。兩者都先
 驗證輸入 SHA-256、有效期限、manifest、各 JSON 契約及網站必要資料。
 
 每次明確選擇一種快照來源，不猜測 latest，不回退到 checkout 的 JSON：
@@ -22,8 +25,9 @@
   Release tag/name。`snapshot_sha256` 填該次摘要中的**輸出快照 SHA-256**。
   程式只接受本儲存庫、預設分支、同一手動 workflow、已完成執行的
   `weather-snapshot` artifact。部署失敗但已保存有效快照的 run 也可選用。
-- `snapshot_retention_days` 是每次必填的保存天數，支援整數 1–30，沒有預設值。
-  範圍是既有 ZIP 格式的技術限制，並非替專案決定保存政策；首次執行前需由使用者決定。
+- `snapshot_retention_days` 是必填的保存天數，workflow 預設 15。輸入格式檢查接受整數 1–30
+  （既有 ZIP 格式的技術限制），但現行版本另外要求它等於 `fetchers/policies/due-runtime.json`
+  的 `artifact_retention_days`（15，2026-11-10 使用者確認），其他值會在 inputs 檢查時停止。
 
 同一 run 的整批 rerun 可能遇到不可變的同名 artifact 而停止，請以新的 Run workflow
 重試；若只有 deploy 失敗，可重跑 failed job。不要為了重試而刪除有效快照。
@@ -46,8 +50,10 @@ artifact 過期、遭刪除、不存在、下載失敗、SHA 不符、JSON 損�
 人工打包上傳 Release。原始資料未變時重新打包只代表重新確認與傳輸，**不代表已抓新資料**。
 不自動刪除既有 Release 或歷史 JSON；Release 檔案本身不因 ZIP 邏輯期限而自動消失。
 
-目前使用者需選擇最新且適合的有效快照；尚未加入自動搜尋、永久「最後成功版本」指標
-或永久儲存。選擇較舊快照會讓後續累積以那份資料為起點，應先核對 run 與摘要。
+explicit 模式下由使用者選擇最新且適合的有效快照；現行版本另有 `snapshot_source=auto`，
+會自動搜尋並校驗最新可信快照（relay 每輪都用 auto，見 [due-refresh.md](due-refresh.md)）。
+仍沒有永久「最後成功版本」指標或永久儲存。explicit 選擇較舊快照會讓後續累積以那份資料
+為起點，應先核對 run 與摘要。
 
 ## 成功與失敗
 
@@ -83,11 +89,11 @@ contents:read、actions:read、pages:write、id-token:write。artifact upload �
 提供的上傳權限，不需要 contents:write。若組織限制官方 Actions 或 artifact 保存上限，
 需先確認允許並在上限內選擇天數。
 
-## 尚待確認的保存政策
+## 保存政策的決定狀態
 
-1. 每次快照 artifact 的實際保存天數（本次未設定預設值）。
+1. 每次快照 artifact 的實際保存天數：已於 2026-11-10 決定為 15 天（workflow 預設 15，須與政策檔一致）。
 2. 是否需要超過 30 天／永久的外部快照備份，以及遺失時是否允許空起點重建。
-3. 各圖資歷史 JSON 保存天數與清理方式；本次不清理、不截短任何既有歷史。
+3. 各圖資歷史 JSON 保存天數與清理方式：2026-11-10 起 refresh 只保留台北當日與 latest 所屬日期，見 [due-refresh.md](due-refresh.md)。
 4. 人工 Release 備份保存多久、由誰清理；本次不自動刪除。
 
-上述均不影響先完成本機驗證，但尚未決定保存天數前不要觸發新版線上更新。
+第 2、4 項仍未決定（長期備份與從零重建仍未採用）。

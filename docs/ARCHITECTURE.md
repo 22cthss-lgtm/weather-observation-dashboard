@@ -2,7 +2,7 @@
 
 這份文件只描述系統**現在的樣子**：有哪些元件、資料怎麼流、各部分的程式在哪裡。不記錄歷史、事故或驗收過程。細節請看各節連到的文件。
 
-- 撰寫日期：2026-11-25（Asia/Taipei），程式基準：`origin/main` `9bdfd6e`；2026-11-26 更新測試資料位置（`fix/separate-test-data`）。
+- 撰寫日期：2026-11-25（Asia/Taipei），程式基準：`origin/main` `2c90309`（2026-12-14 重新核對）。期間的變更：Dependabot 的 Python 相依下限與 ruff 更新（`4eb9824` 等）、測試資料移到 `fetchers/tests/fixtures/public-data/`（`eed2460`）、前端升級到 React 19／React Router 7／Vite 8（`9e2024b`）、JTWC 全域無警報 feed（`a21f95f`）、SourceImage 錯誤提示競態修正（`7dd67d4`）、Dependabot 忽略 bitstring 4 以上（`0c32c83`）、GitHub Actions 升級到 Node 24 版本（`2c90309`）；除了測試資料位置（已反映在第 4、6 節），本文描述的元件、資料流與路徑都沒有因此改變。
 - **維護要求：** 新增或移除 due 任務、資料路徑、workflow 或前端路由時，同步更新本文件與上面的程式基準。
 
 ## 1. 一句話總覽
@@ -133,7 +133,7 @@ flowchart LR
 | `src/pages/TropicalPage.jsx`、`src/pages/tropical/`、`src/tropical/` | 熱帶系統專區（總覽、個別系統、地圖、預報、圖像分頁） |
 | `scripts/pages-build.mjs` | 為每條路由預先產生入口頁，讓 GitHub Pages 的直接連結可用 |
 
-頁面不會觸發 Fetcher，重新整理只會重讀已發布的 JSON。唯一的定時動作是當日圖資頁每 30 秒檢查台北日期，換日時重讀 latest／history。
+頁面不會觸發 Fetcher，重新整理只會重讀已發布的 JSON。定時動作只有兩個：當日圖資頁每 30 秒檢查台北日期，換日時重讀 latest／history；熱帶頁每 60 秒更新目前時間，只用來重算過期提示，不重讀 JSON。
 
 ## 6. 資料與保存
 

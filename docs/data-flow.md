@@ -2,17 +2,20 @@
 
 - 盤點日期：2026-11-06（Asia/Taipei）。
 - 程式基準：`main`，commit `903c7caeaf1f49931ebe0463ae85e2a8887a69cb`，加上本批獨立接力控制器；此 SHA 是實作前基準。第 13 節描述程式行為，線上啟用與驗收結果另記本機 HANDOFF。
-- 依據：直接閱讀入口、Services、發布／快照、workflow 與前端程式；隔離真來源結果見第 8 節，先前手動雲端結果見本機 HANDOFF 第 14 節及本文第 11 節的界線摘要。
+- 依據：直接閱讀入口、Services、發布／快照、workflow 與前端程式；隔離真來源結果見第 8 節，先前手動雲端結果見本機 HANDOFF 封存檔（`.runtime/handoff-archive/HANDOFF-through-2026-11-25.md`）第 14 節及本文第 11 節的界線摘要。
 - history v2 與先前來源／恢復修正維持不變。本批只實作接力入口、停止與去重保護，沒有改各圖資到期、歷史或保存政策（保存政策於 2026-11-10 另行調整，見第 4 節保存政策現況）。第 12 節保留先前 cron 直接入口紀錄；接力線上驗收須有真實 run 證據，不把模擬事件當作接力成功。
 - 2026-11-19：熱帶系統專區官方路徑（S7 里程碑）合併到 `main`（`05c6c7f`），新增第 14 項 due 任務 `tropical_official`，見第 14 節；第 1–13 節描述的既有 13 項流程沒有改變。
 - 2026-11-20：S8 里程碑（確定性模式路徑）快轉進 `main`（`be98041`），新增第 15 項 due 任務 `tropical_models`，見第 15 節；第 1–14 節的流程沒有改變。
 - 2026-11-23：S10 里程碑（Ensemble 路徑與 cycle 選擇，S9＋S10）快轉進 `main`（`34ad89b`），新增第 16 項 due 任務 `tropical_ensemble`，見第 16 節；第 1–15 節的流程沒有改變（`http_client` 只新增一個預設為 `None`、行為不變的選用參數）。
 - 2026-11-24：V1 里程碑（S11：颱風頁的圖像分頁、站內圖資連結、署名定稿）快轉進 `main`（`659a7f8`）：只改前端的颱風 lazy chunk，沒有新增 due 任務、資料路徑、快照白名單或驗證器，第 1–16 節的流程沒有改變；JTWC 警報圖由瀏覽器直接自官方網址載入，本站不保存圖檔。上線後 Pages chain 45363271870（#2372）、45364930134（#2373）皆成功並部署，沒有重置排程的跡象（refresh 7 秒）。
 - 2026-11-26（`fix/separate-test-data`，基準 `e8aa2dc`）：原本追蹤在 `frontend/public/data/` 的 20 個 JSON 原樣移到 `fetchers/tests/fixtures/public-data/`，作為 Python 與前端測試的固定資料；`frontend/public/data/` 改為不納入版本控制；`update_snapshot.py` 第一次的預設 seed 改用固定資料。發布流程、快照、到期任務與前端讀取路徑都沒有改變，但發布 job 的測試改讀固定資料，不再讀換入的快照資料（第 4 節）。
+- 2026-11-26（`9e2024b`）：前端相依套件升級到 React 19、React Router 7、Vite 8（Vitest 5、jsdom 31）。應用程式碼沒有改，只修正一個在新版本下不穩定的前端測試（`tropical-detail.test.jsx`）；資料流、Fetcher、快照與發布流程都沒有改變。
 - 2026-11-26（`fix/jtwc-all-quiet-feed`，基準 `9e2024b`）：JTWC RSS 在全球無警報時只給一個合併項目，`tropical_official` 的 JTWC 來源因此從 11/25 18:12Z 起一直是 `parse_error`。現在接受這個項目，條件很嚴格，見 design.md 的 JTWC `state` 說明。只改 `tropical_jtwc.py` 的 RSS 判定，其餘流程、資料格式與排程不變。
+- 2026-11-27（`7dd67d4`）：`frontend/src/SourceImage.jsx` 的官方圖片讀取失敗提示有競態：圖片 error 事件若早於掛載後的 effect，失敗狀態會被清回 false，提示不出現。React 19 下這讓發布 job 的前端測試偶發失敗（Pages chain #2710、#2770，該輪不部署）。改為在 render 時依圖片網址重設失敗狀態；前端讀取的 JSON 與路徑不變。
+- 2026-11-30（`2c90309`）：GitHub Actions 升級到 Node 24 版本（checkout、setup-python、setup-node v7，configure-pages v6，download-artifact v8，upload-artifact v7，upload-pages-artifact v5，deploy-pages v5，dependency-review-action 5.0.1）。workflow 用到的輸入與輸出不變，快照與 scheduler-state artifact 的格式不變。同日 `0c32c83` 只在 Dependabot 設定中忽略 bitstring 4 以上。
 - **維護要求：之後修改資料流、Fetcher、恢復／發布或前端讀取行為時，應同步更新本文件、盤點日期與程式基準。**
 
-HANDOFF.md 與本機 .runtime 驗收證據不納入版本控制；相關連結供本機維護使用。
+HANDOFF.md、AGENTS.md 與本機 .runtime 驗收證據不納入版本控制，所以本文件只以純文字提到它們，不做連結。
 
 本文件供維護與新 chat 建立整體認識，不授權抓取、commit、push、部署或啟用排程。以下「現況」代表已有程式，不代表所有來源或失敗邊界都已線上驗收。「已知問題」與「提案」另行標記。
 
@@ -115,7 +118,7 @@ flowchart TD
 | 手動 explicit | 與 refresh／publish 正交；指定 Run 或 Release ZIP 及 SHA | 使用相同 prepare_due 後續流程 | 不自動恢復舊 scheduler artifact，通常重新初始化到期狀態；auto 不搜尋 Release |
 | 自動控制器（cron／接力） | 控制器約每十分鐘檢查，閒置時 dispatch 明確 auto＋refresh；仍只執行 due／history_due | 發布子 run 與手動 auto＋refresh 相同；busy 不追加工作 | 資料 15 天／state 7 天；控制器獨立鎖，發布子 run 共用原手動鎖與保護；見第 13 節 |
 
-到期與 fixed-time primitives 已在 [scheduling.py](../fetchers/src/scheduling.py) 實作，但目前十三項均為 interval，設定見 [due-intervals.json](../fetchers/policies/due-intervals.json)。只有工作被啟動後才判斷到期，不會自行喚醒。控制器接受 schedule／workflow_dispatch，再以 workflow_dispatch 呼叫發布入口；沒有 push 觸發。先前直接 cron 的紀錄見第 12 節；線上即時狀態及驗收證據見本機 HANDOFF。
+到期與 fixed-time primitives 已在 [scheduling.py](../fetchers/src/scheduling.py) 實作，但目前十六項（13 項既有圖資＋熱帶 3 項）均為 interval，設定見 [due-intervals.json](../fetchers/policies/due-intervals.json)。只有工作被啟動後才判斷到期，不會自行喚醒。控制器接受 schedule／workflow_dispatch，再以 workflow_dispatch 呼叫發布入口；沒有 push 觸發。先前直接 cron 的紀錄見第 12 節；線上即時狀態及驗收證據見本機 HANDOFF。
 
 本機另有 [update_snapshot.py](../fetchers/update_snapshot.py) 一次性隔離快照入口，預設寫 `.runtime/snapshots`，不修改 public；它不是 watcher 的後續階段，也不是雲端 prepare_due。
 
@@ -176,7 +179,7 @@ flowchart TD
 | 已知限制 | 子資源診斷 | history／daily 失敗可能不使本機整產品報錯；成功檢查與部分資源失敗應分開看。 |
 | 提案，待確認 | 首次歷史建檔與補查 | 目前仍共用每輪十二次限制；拆分初查／重試預算未實作，新數值未定。本批只有分類與提示，沒有調整策略。 |
 | 待檢視 | 雷達／衛星保守延遲 | 現行 fallback／探查使用 20／30 分鐘延遲，是程式策略，不是已驗證的官方發布週期。 |
-| 本批新增 | 定時抓取／部署 | workflow 已接每十分鐘 schedule；預設分支推送後啟用，兩次真 schedule 驗收及自然未變／失敗情境分開記錄於本機 HANDOFF。 |
+| 已上線（2026-11-06 起） | 定時抓取／部署 | 由 `weather-relay.yml` 接力控制器約每 10 分鐘派出發布（第 13 節）；2026-11-04 的 pages-manual.yml 直接 schedule 已移除（第 12 節）。線上驗收與自然未變／失敗情境記錄於本機 HANDOFF 與其封存檔。 |
 | 已定案（2026-11-10） | 保存期限／歷史清理 | 資料快照 15 天分層保留、狀態 7 天；refresh 只保留台北當日與各產品 latest 所屬日期的 history（`history.keep_past_dates=false`），舊日期檔不再帶入快照與網站；舊包不續期。 |
 
 ## 7. fallback 失敗路徑盤點（2026-11-02 當時紀錄，已納入 5914016）
@@ -215,7 +218,7 @@ flowchart TD
 
 - 當時基底 commit 為 `03ea1dc846a693cb5d2b9cf2a84f14eb2fb38219` 加未提交來源修正，之後納入 5914016；不含本批 history v2。使用正式 prepare_due／Service／驗證／hash／封裝，所有輸出限制在新的 `.runtime/source-live-20261102T101206Z`，不寫 public 或既有快照指標。
 - 18:12:09～18:13:28（台北），十三項來源檢查皆成功；其中溫度、TCHP、排行、KMA、SST 五項內容未變，成功檢查後保留 seed 原 bytes。
-- **79.142 秒、60 次請求（59 個 200＋1 個 404）**；CWA 23、KMA 3、JMA 2、CIMSS 18、NSIDC 14，全部未耗盡預算、blocked=false。逐項耗時、時間及來源路徑見 [本機驗收報告](../.runtime/source-live-20261102T101206Z/acceptance-report.md)。這是本機證據，不是 GitHub artifact。
+- **79.142 秒、60 次請求（59 個 200＋1 個 404）**；CWA 23、KMA 3、JMA 2、CIMSS 18、NSIDC 14，全部未耗盡預算、blocked=false。逐項耗時、時間及來源路徑見本機驗收報告 `.runtime/source-live-20261102T101206Z/acceptance-report.md`（不納入版本控制）。這是本機證據，不是 GitHub artifact。
 - 實際時間：溫度 11/02 17:00、雨量／雷達 18:00、衛星 17:40（皆台北）；KMA 15:00 +09:00（台北14:00）；SST 日期11/01，TCHP日期10/29；排行觀測18:00。CIMSS／海冰各子圖與 Weather Chart 的產品時間均合法保留 null。
 - 溫度／雨量／雷達走主要 JS 索引，KMA走主要 JSON API，SST走日期 JS。衛星時間探查第一 latest 候選成功；13:40 的404發生在歷史，不是 latest 後備。
 - **Weather Chart 真正觸發固定 FI04 fallback 並成功**：當前 analysis.html 只有裸 FI04.png／png?，不符合舊解析器的可信時間參數格式；圖片200、image/png、非空及hash均通過，時間仍null。Reviewer另讀官方頁與固定圖獨立確認。這不代表已還原10/30當時完整故障證據。
@@ -257,15 +260,15 @@ flowchart TD
 
 新增 [test_deployment_recovery.py](../fetchers/tests/test_deployment_recovery.py)：建立真ZIP→模擬保存成功及來源run部署失敗→CloudSnapshots下載／解包／驗證十三任務state→下一輪全部not_due、內容不變而補部署→模擬marker更新→再下一輪不部署；原ZIP bytes不變、不建立重複資料包、不呼叫來源。另測未知marker、版本倒退、混合not_due與來源全失敗、舊seed不能洗時間，以及 [CLI](../fetchers/tests/test_due_cli.py)／[workflow](../fetchers/tests/test_pages_workflow.py) 正式接線。
 
-主代理最後完整阻網測試230/230，獨立Reviewer相關四模組阻網32/32通過。以上是本機模擬與獨立審查；沒有發出GitHub操作或真的部署失敗／補部署。實際雲端驗收與提交清單見 [HANDOFF第13節](../HANDOFF.md)。官方action的base_url／enablement契約見 [configure-pages v5定義](https://github.com/actions/configure-pages/blob/v5/action.yml)。
+主代理最後完整阻網測試230/230，獨立Reviewer相關四模組阻網32/32通過。以上是本機模擬與獨立審查；沒有發出GitHub操作或真的部署失敗／補部署。實際雲端驗收與提交清單見本機 HANDOFF.md（不納入版本控制）當時的第13節，現已移入本機封存檔。官方action的base_url／enablement契約見 [configure-pages v5定義](https://github.com/actions/configure-pages/blob/v5/action.yml)。
 
 ## 10. 延伸閱讀與維護界線
 
 - [Fetcher README](../fetchers/README.md)：安裝、CLI、資料契約與測試指令；本文件不重複完整操作教學。
 - [due-refresh](due-refresh.md)：到期策略、內容版本與驗收設計。
 - [manual-refresh-pages](manual-refresh-pages.md)：手動發布操作與保護。
-- [HANDOFF](../HANDOFF.md)：歷次線上驗收、授權界線及操作證據；歷史紀錄不能代替當下有效性檢查。
-- [AGENTS](../AGENTS.md)：程式修改後主代理驗證與獨立 Sub-Agent 審查流程。
+- HANDOFF.md（本機檔案，不納入版本控制）：目前狀態、待驗證清單與回復步驟索引；歷次線上驗收與操作證據在本機 `.runtime/handoff-archive/`。歷史紀錄不能代替當下有效性檢查。
+- AGENTS.md（本機檔案，不納入版本控制）：分支與上線規則、程式修改後主代理驗證與獨立 Sub-Agent 審查流程。
 
 後續若改動入口、Service、來源 URL、候選／fallback、JSON 契約、狀態保存、快照期限或發布條件，需更新相應段落；保持「目前行為」「已知問題」「提案」分離。文件本身不能作為 GitHub 操作或排程啟用授權。
 

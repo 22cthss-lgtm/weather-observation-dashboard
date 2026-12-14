@@ -82,8 +82,9 @@ npm run dev
 /images/tchp 及 /images/sst。本機更新 JSON 後重新整理即可；
 正式發佈必須更新 JSON 後重新 Build。Vite 會將 public 資源原樣複製至
 `dist/data/images/{type}/latest.json`。
-若部署到 Repository 子路徑，仍須另設 Vite base、React Router basename
-及靜態主機路由策略。本階段沒有建立排程或發布設定。
+部署到 Repository 子路徑時，`npm run build:pages`（`frontend/scripts/pages-build.mjs`）依
+`PAGES_BASE_PATH` 設定 Vite base，React Router 的 basename 跟隨 `BASE_URL`，並為每條路由
+預先產生入口頁。雲端排程與發布見下方「手動更新並發布」一節及 [系統架構](../docs/ARCHITECTURE.md)。
 
 ## 驗證
 
@@ -152,7 +153,7 @@ HTTP Last-Modified 不代表產品觀測時間，發布時不作為 image_time �
 前端 groups.test.jsx 讀取真實輸出，使用既有 App 路由測試四張卡片與全部 14 個子圖切換。
 api.test.js 涵蓋四組的根目錄與子路徑 URL，以及讀取失敗不回退 API。
 
-本階段沒有修改其他未移植產品、沒有設定 Actions／Pages，也沒有 commit 或 push。
+（第五階段當時的紀錄：該階段沒有修改其他未移植產品、沒有設定 Actions／Pages，也沒有 commit 或 push。）
 
 
 ## 第六階段：雷達、衛星、雨量當日資料
@@ -165,7 +166,8 @@ python -B fetchers/update_images.py radar satellite rainfall rainfall_rankings
 
 這次開發已實際執行，不需立即重跑；此命令供日後更新。
 只指定以上四項時不更新其他圖資。全部作業會繼續嘗試，即使其中一項失敗。
-不需要也不會啟動 Flask／SQLite。本階段不設定排程或發布作業、不 commit/push。
+不需要也不會啟動 Flask／SQLite。這個本機指令本身不設定排程或發布作業、不 commit/push；
+雲端的自動更新與發布見下方「手動更新並發布」一節。
 
 ### 機密設定
 
@@ -281,7 +283,8 @@ Vite 開發伺服器直接提供 public 資料，因此不需要每輪 build。
 
 保持兩個視窗運作；在更新程式視窗按 Ctrl+C 可停止。
 電腦休眠、關機或關閉該視窗後，更新不會繼續。本程式不會註冊開機啟動，
-也沒有安裝 Windows 排程工作、Codex 自動化、GitHub Actions 或 Pages 設定。
+也不會安裝 Windows 排程工作、Codex 自動化、GitHub Actions 或 Pages 設定
+（雲端的自動更新是另外的 workflow，見下方「手動更新並發布」一節）。
 本次驗證只執行有終點的測試，沒有替你留下背景常駐程序。
 
 ### 調整間隔、選擇圖資及單次執行
@@ -351,7 +354,9 @@ OS 在程序退出或崩潰時自動釋放鎖；檔案保留存在是正常的�
 單次抓取、驗證、JSON契約與失敗保留邏輯共用；雲端排程只需呼叫單次入口。
 但 GitHub 執行前仍須恢復上一份成功資料快照、以秘密設定提供 Key，並接上
 網站 build／部署與跨輪資料持久保存，不能把全新 runner 的檔案當成上次成功資料。
-目前沒有實作這些雲端部分，也沒有自動 commit 或 push。
+（第七階段當時這些雲端部分都還沒有實作。）現在已由 `pages-manual.yml` 實作：恢復上一份可信快照、
+以 repository secret 注入 Key、建置部署並以 Actions artifact 跨輪保存，自動更新由 `weather-relay.yml`
+派出，見下方「手動更新並發布」一節；仍不自動 commit 或 push。
 
 
 ### Windows 狀態檔暫時被占用
@@ -370,13 +375,13 @@ OS 在程序退出或崩潰時自動釋放鎖；檔案保留存在是正常的�
 
 完整說明、來源額度、資源結果、損壞恢復及第二階段保存／部署界線請見
 [Fetcher 資料保護與快照](../docs/fetcher-protection.md)。
-目前沒有建立遠端 `weather-data` 分支或設定 Actions／Pages。
+沒有建立遠端 `weather-data` 分支；雲端發布使用 Actions artifact 保存快照，見下方「手動更新並發布」一節。
 
 ## 9. 手動 Pages 發布準備
 
 本機 `prepare_pages.py pack` 可將指定有效快照打包，供使用者手動上傳 Release，
-再由僅 workflow_dispatch 的 `pages-manual.yml` 下載確切附件／SHA、驗證與建置。
-不執行 Fetcher、不需要 CWA Key、不自動 commit，尚未操作任何線上設定／部署。
+再由 `pages-manual.yml`（只有 workflow_dispatch）以 explicit 來源下載確切附件／SHA、驗證與建置。
+這個打包步驟不執行 Fetcher、不需要 CWA Key、不自動 commit。
 首次傳輸、期限、GitHub 設定與提交清單請見 [手動 Pages 說明](../docs/manual-pages.md)。
 測試用相依套件請安裝 `fetchers/requirements-dev.txt`（沿用 unittest，新增 YAML 驗證）。
 
@@ -384,12 +389,14 @@ OS 在程序退出或崩潰時自動釋放鎖；檔案保留存在是正常的�
 
 新版支援 auto 選取快照與按圖資到期檢查，使用者確認的配置集中於 policies/。
 資料與狀態分開保存、版本去重、分層保留與期限（資料 15 天、狀態 7 天）說明見 [按到期項目更新](../docs/due-refresh.md)。
-workflow 目前仍只有手動觸發，沒有啟用 schedule。
+`pages-manual.yml` 本身只有 workflow_dispatch；自動更新由 `weather-relay.yml` 接力控制器
+約每 10 分鐘以 workflow_dispatch 派出一次 auto＋refresh 發布，cron 只作中斷時的備援
+（見 [data-flow.md 第 13 節](../docs/data-flow.md)）。
 
 沿用現有 Pages workflow，以 `refresh` 模式恢復指定有效快照、抓取資料並驗證發布；
-`publish` 模式仍可只發布指定資料。跨次使用明確 run ID 的 Actions artifact，保存天數
-由操作者必填，不自動 commit、不建立資料分支、不啟用排程。
-完整輸入、Secrets、失敗復原與尚待確認政策見 [manual-refresh-pages.md](../docs/manual-refresh-pages.md)。
+`publish` 模式仍可只發布指定資料。explicit 來源可跨次使用明確 run ID 的 Actions artifact；
+保存天數預設 15，且必須與 `policies/due-runtime.json` 一致。不自動 commit、不建立資料分支。
+完整輸入、Secrets、失敗復原與保存政策的決定狀態見 [manual-refresh-pages.md](../docs/manual-refresh-pages.md)。
 
 ## 10. 熱帶系統官方路徑（`tropical_official`，2026-11-19 起在 `main`）
 

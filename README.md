@@ -64,8 +64,8 @@ More detail: [`docs/data-flow.md`](docs/data-flow.md) (data flow, failure handli
 
 ## Tech stack
 
-- **Data:** Python 3.13 (tested in CI; the fetchers support 3.10+). Dependencies are `requests` and `python-dotenv`.
-- **Frontend:** React 18, React Router 6, Vite 5, and Leaflet for the tropical-cyclone track map.
+- **Data:** Python 3.13 (tested in CI; the fetchers support 3.10+). Dependencies are `requests`, `python-dotenv`, `pybufrkit` and `bitstring` (plus `tzdata` on Windows; `bitstring` stays below 4, which breaks ECMWF BUFR decoding); see `fetchers/requirements.txt`.
+- **Frontend:** React 19, React Router 7, Vite 8, and Leaflet for the tropical-cyclone track map.
 - **Automation:** GitHub Actions for the relay, publishing, CI, CodeQL and Dependabot; hosting on GitHub Pages.
 - **Quality:** Python `unittest`, Vitest with Testing Library, ESLint and Ruff, all run in CI on every push and pull request.
 
@@ -91,7 +91,7 @@ docs/                Data flow, refresh and publishing notes, tropical-cyclone d
 
 ## Running locally
 
-Requirements: Python 3.10+ and Node.js 22 (the version used in CI).
+Requirements: Python 3.10+ and Node.js 22.22.2+ in the 22 line, 24.15+ in the 24 line, or 26+ (CI uses Node 22). The frontend test dependency jsdom 31 supports Node `^22.22.2`, `^24.15.0` or `>=26`; older 22.x releases print an `EBADENGINE` warning during `npm install`.
 
 **Frontend**
 
