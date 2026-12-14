@@ -57,8 +57,24 @@ flowchart LR
 - **Scheduling:** each product has its own refresh interval and retry backoff ([`fetchers/policies/due-intervals.json`](fetchers/policies/due-intervals.json)). A small relay controller runs about every ten minutes and fetches only the products that are due.
 - **Publishing:** each run builds a candidate snapshot in isolation and validates it. A new data version is saved only when the content actually changed. The site is rebuilt and deployed only after its tests and build checks pass.
 - **Frontend (React + Vite):** a static single-page app. Each route gets a pre-generated entry page, so direct links work on GitHub Pages. Pages read only the published JSON; reloading a page never triggers a fetch.
+- **Stopping the automatic updates:** disable the **Weather automatic relay** workflow in the repository's Actions tab (this also stops its fallback cron). The site stays online with its last published data; the publishing workflow is not started on its own. A round that has already started updating sources still finishes and may deploy once, and manual publishing is not blocked by this switch. Details: [`docs/data-flow.md`](docs/data-flow.md) section 13.
 
-More detail: [`docs/data-flow.md`](docs/data-flow.md) (data flow, failure handling and recovery), [`fetchers/README.md`](fetchers/README.md) (fetcher usage) and [`docs/manual-refresh-pages.md`](docs/manual-refresh-pages.md) (manual publishing).
+### How often each product is checked
+
+A product is checked only when a relay round finds it due, so the actual gap is at least the interval below, usually plus a few minutes (occasionally one more round, about ten minutes, or longer if GitHub is delayed). The agencies' own publishing schedules also differ, so an image can be older than its interval.
+
+| Interval | Products |
+| --- | --- |
+| 10 minutes | Radar, Satellite, Rainfall rankings |
+| 30 minutes | Rainfall, Tropical official tracks |
+| 1 hour | Temperature, Tropical model tracks, Tropical ensemble tracks |
+| 3 hours | CIMSS Wind Analysis, CIMSS Steering Flow |
+| 6 hours | Surface weather chart, 850 hPa analysis |
+| 1 day | SST, TCHP, Arctic and Antarctic sea ice |
+
+After a failure a product is retried with a growing delay instead of on every round. The exact intervals and backoff are in [`fetchers/policies/due-intervals.json`](fetchers/policies/due-intervals.json).
+
+More detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (start here: components, run paths and a map of the other documents), [`docs/data-flow.md`](docs/data-flow.md) (data flow, failure handling and recovery), [`fetchers/README.md`](fetchers/README.md) (fetcher usage) and [`docs/manual-refresh-pages.md`](docs/manual-refresh-pages.md) (manual publishing).
 
 ---
 
@@ -79,12 +95,15 @@ fetchers/            Python data fetchers, snapshot/publish tooling and tests
   policies/          Refresh intervals and retry backoff
   tests/             unittest suite (uses saved samples and fakes, no live fetches)
     fixtures/public-data/  Fixed published JSON used as test data (Python and frontend)
+    fixtures/tropical/     Saved official, NOAA and ECMWF samples for the tropical tests
 frontend/            React + Vite app
-  src/pages/         Dashboard and detail pages
+  src/pages/         Dashboard and detail pages (src/pages/tropical/: storm page panels and shared overview parts)
+  src/tropical/      Tropical Cyclone Center logic (index status, tracks, model and ensemble layers, imagery, formatting, map outline)
   scripts/           Pages build (pre-generates route entry pages)
   public/data/       Local fetcher output for the dev server (not tracked by Git)
 docs/                Data flow, refresh and publishing notes, tropical-cyclone design
 .github/workflows/   Relay, Pages publishing, CI, CodeQL
+.github/dependabot.yml  Weekly dependency update PRs (bitstring 4+ ignored)
 ```
 
 ---
@@ -113,7 +132,15 @@ python -m venv .venv
 .venv/Scripts/python -B fetchers/update_images.py
 ```
 
-On macOS or Linux, use `.venv/bin/python` instead. Rainfall rankings use the CWA Open Data API and need a `CWA_API_KEY`. Set it as an environment variable or in a `.env` file at the repository root (ignored by Git), and never commit it. A key can be requested from the CWA Open Data platform. Without a key, the other products still update and the last rankings are kept, but the run reports a failure for the rankings and exits with status 1.
+On macOS or Linux, use `.venv/bin/python` instead. Rainfall rankings and the CWA source of the tropical official tracks use the CWA Open Data API and need a `CWA_API_KEY`. Set it as an environment variable or in a `.env` file at the repository root (ignored by Git), and never commit it. A key can be requested from the CWA Open Data platform. Without a key, the other products still update and the last rankings are kept, but the run reports a failure for the rankings and exits with status 1. In the tropical index, a missing key makes the CWA source (a required source) fail: the index is marked `PARTIAL`, and because CWA has never been confirmed, the `/tropical` page says the data may be stale and the current situation cannot be confirmed.
+
+**Preview the Tropical Cyclone Center locally.** Run without arguments, `update_images.py` updates only the 13 existing products; the tropical tasks run only when named. The fixed test data has no `tropical/` files either, so until you run them, `/tropical` shows that the data are unavailable. Name the tasks in this order, because the model and ensemble tracks are matched to the systems in the official index:
+
+```bash
+.venv/Scripts/python -B fetchers/update_images.py tropical_official tropical_models tropical_ensemble
+```
+
+They write under `frontend/public/data/tropical/` and contact CWA, JMA, JTWC, NOAA and ECMWF; the model and ensemble tasks can take a few minutes. The overview says there are no active systems only when CWA and JMA both succeeded (which needs the key); if either failed it says it cannot confirm whether any system is active. A required source last confirmed more than 3 hours ago also counts as stale, so a one-off local run shows the stale notice after 3 hours. With no active Western North Pacific systems there are no storm pages or tracks to look at.
 
 **Tests**
 
@@ -123,9 +150,29 @@ On macOS or Linux, use `.venv/bin/python` instead. Rainfall rankings use the CWA
 
 `requirements.txt` includes `pybufrkit` and `bitstring<4` (pure Python) for decoding the ECMWF tropical-cyclone BUFR files. `requirements-dev.txt` adds PyYAML, which some workflow tests need, on top of `requirements.txt`.
 
+Ruff (the Python linter CI runs) and `pip-audit` are pinned in `fetchers/requirements-ci.txt`, which also installs `requirements-dev.txt`:
+
 ```bash
-cd frontend && npm test -- --run && npm run lint
+.venv/Scripts/python -m pip install -r fetchers/requirements-ci.txt
+.venv/Scripts/python -m ruff check fetchers
 ```
+
+Frontend tests, ESLint and the Pages build that CI runs:
+
+```bash
+cd frontend && npm test -- --run && npm run lint && npm run build:pages
+```
+
+The publishing workflow additionally runs `fetchers/verify_pages_build.py` after the build. It compares the built site with the manifest of the verified data snapshot, so it is not part of a normal local check.
+
+---
+
+## Known limitations
+
+- Images are loaded from the agencies' websites when you view a page. If an agency removes or renames a file, or its site is down, the image cannot be shown, even though this site still lists it.
+- When a fetch fails, the last valid data is kept and shown, so a product can be older than its refresh interval. Each page shows the image time (or the fetch time) so you can tell.
+- There is no dark mode: the site keeps its light theme when the system prefers dark.
+- The Tropical Cyclone Center has not yet run while an active Western North Pacific system existed. Its behaviour with live storms has been tested only with saved samples.
 
 ---
 
