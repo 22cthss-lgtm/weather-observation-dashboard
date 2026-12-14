@@ -11,6 +11,10 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 RELAY = 'weather-relay.yml'
+# The relay workflow's `name:`. GitHub shows it as the display title until the
+# run-name expression is evaluated (Relay 47900064302 stayed like that, queued).
+RELAY_NAME = 'Weather automatic relay'
+SEED_TITLE = 'Relay seed '
 PUBLISH = 'pages-manual.yml'
 ACTIVE = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
 INTERVAL = 600
@@ -141,20 +145,25 @@ def summary(key, value):
             output.write(line)
 
 
-def warning(message):
+def warning(message, title='Relay update skipped'):
     """GitHub Actions warning annotation: the run stays green but is flagged yellow.
 
-    The fixed title must not contain ':' or ',' (property values would need escaping)."""
+    Titles are fixed strings without ':' or ',' (property values would need escaping)."""
     text = str(message).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-    print('::warning title=Relay update skipped::' + text, flush=True)
+    print('::warning title=' + title + '::' + text, flush=True)
+
+
+def fallback_warning(message):
+    warning(message, 'Relay hand-off fallback')
 
 
 class Controller:
     def __init__(self, api, env, *, clock=time.monotonic, sleep=time.sleep,
-                 now=lambda: datetime.now(timezone.utc), report=summary, warn=warning):
+                 now=lambda: datetime.now(timezone.utc), report=summary, warn=warning,
+                 fallback_warn=fallback_warning):
         self.api, self.env = api, env
         self.clock, self.sleep, self.now, self.report = clock, sleep, now, report
-        self.warn = warn
+        self.warn, self.fallback_warn = warn, fallback_warn
 
     def enabled(self):
         metadata = self.api.request('GET', '/actions/workflows/' + RELAY)
@@ -284,6 +293,84 @@ class Controller:
         if len(matches) > 1 or (matches and run_id is not None and matches[0]['id'] != run_id):
             raise RelayError('ambiguous_dispatch_identity')
         return matches[0] if matches else None
+
+    def seed_runs(self, since, exclude):
+        """Relay seeds on the default branch created since `since`, other than `exclude`.
+
+        Only an evaluated seed title, 'Relay seed <its own run ID>', counts. A run still
+        titled RELAY_NAME may be a stuck hand-off that the earlier listing missed, or a seed
+        that never starts (Relay 47900064302); neither proves the chain will continue.
+        Hand-offs ('Relay r...') never count."""
+        return [row for row in self.runs(RELAY, created='>=' + since.isoformat())
+                if row['id'] not in exclude
+                and row['display_title'] == SEED_TITLE + str(row['id'])
+                and row.get('head_branch') == self.env['DEFAULT_BRANCH']
+                and row.get('event') in ('schedule', 'workflow_dispatch')]
+
+    def fallback_seed(self, since):
+        """After an unconfirmed hand-off, send one seed dispatch, as cron or a manual seed would.
+
+        Relay 47899084871 (2026-12-07): the hand-off POST created a run that never started.
+        Relay 48556926964 (2026-12-10): the POST failed in transport and created nothing.
+        Cron seeds fire only a few times a day, so both breaks lasted 6.5-9 hours. A seed is
+        as safe as a cron seed: the weather-relay concurrency group keeps at most one running
+        and one pending relay, so a late hand-off and the seed merge into one chain. Exactly
+        one seed POST, never repeated. Returns the confirmed seed runs, or [] if none."""
+        self.enabled()  # The stop switch also covers the fallback.
+        try:
+            # Runs that already exist, including a stuck hand-off still titled RELAY_NAME,
+            # must not be mistaken for the new seed.
+            before = {row['id'] for row in self.runs(RELAY, created='>=' + since.isoformat())}
+        except RelayError as error:
+            if not transient(error):
+                raise
+            self.report('fallback_seed', 'not sent; relay listing unavailable (' + str(error) + ')')
+            return []
+        before.add(int(self.env['GITHUB_RUN_ID']))
+        self.enabled()  # Live read immediately before the sole fallback POST.
+        response = None
+        try:
+            response = self.api.request('POST', '/actions/workflows/' + RELAY + '/dispatches',
+                                        {'ref': self.env['DEFAULT_BRANCH'], 'inputs': {}})
+        except RelayError as error:
+            if str(error).startswith('api_http_'):
+                self.report('fallback_seed', 'rejected (' + str(error) + '); no resend')
+                return []
+            self.report('fallback_seed_response', str(error) + '; reconcile only, no resend')
+        run_id = response.get('workflow_run_id') if isinstance(response, dict) else None
+        if type(run_id) is not int or run_id <= 0 or run_id in before:
+            run_id = None
+        deadline = self.clock() + RECONCILE_BUDGET
+        for attempt in range(len(RECONCILE_DELAYS) + 1):
+            if run_id is not None:
+                try:
+                    run = self.validate_run(self.api.request('GET', '/actions/runs/' + str(run_id)), RELAY)
+                except RelayError as error:
+                    if not transient(error) and str(error) != 'api_http_404':
+                        raise
+                    run = None
+                if run is not None:
+                    if (run['id'] != run_id or run.get('head_branch') != self.env['DEFAULT_BRANCH']
+                            or run.get('event') != 'workflow_dispatch' or timestamp(run['created_at']) < since
+                            or run['display_title'] not in (SEED_TITLE + str(run_id), RELAY_NAME)):
+                        raise RelayError('untrusted_dispatch_response')
+                    if run['display_title'] == SEED_TITLE + str(run_id):
+                        return [run]
+                    # Run-name not evaluated yet: keep reading, as for a hand-off.
+            try:
+                found = self.seed_runs(since, before)
+            except RelayError as error:
+                if not transient(error):
+                    raise
+                found = []
+            if found:
+                return found
+            if attempt == len(RECONCILE_DELAYS) or self.clock() >= deadline:
+                break
+            self.sleep(RECONCILE_DELAYS[attempt])
+            self.enabled()
+        self.report('fallback_seed', 'sent but not confirmed; no resend')
+        return []
 
     def wait_until(self, deadline):
         while True:
@@ -446,7 +533,14 @@ class Controller:
                         ('POST accepted, so the run is probably pending behind the weather-relay lock'
                          if error.post_accepted else 'POST result unknown; cron may be needed to resume'))
             self.report('next_request', next_id)
-            raise
+            seeds = self.fallback_seed(timestamp(current['created_at']))
+            if not seeds:
+                raise  # Stays red: only cron or a manual seed can resume the chain.
+            listed = ', '.join(str(row['id']) + ':' + row['status'] for row in seeds)
+            self.report('fallback_seed', listed + '; the chain continues from this seed')
+            self.fallback_warn('Hand-off Relay ' + next_id + ' was not confirmed; one seed relay was '
+                               'dispatched instead (' + listed + '). Check that the chain keeps running.')
+            return
         self.report('next_relay', str(following['id']) + ':' + following['status'] + '; completion not yet observed')
         self.report('next_request', next_id)
 

@@ -13,6 +13,7 @@
 - 2026-11-26（`fix/jtwc-all-quiet-feed`，基準 `9e2024b`）：JTWC RSS 在全球無警報時只給一個合併項目，`tropical_official` 的 JTWC 來源因此從 11/25 18:12Z 起一直是 `parse_error`。現在接受這個項目，條件很嚴格，見 design.md 的 JTWC `state` 說明。只改 `tropical_jtwc.py` 的 RSS 判定，其餘流程、資料格式與排程不變。
 - 2026-11-27（`7dd67d4`）：`frontend/src/SourceImage.jsx` 的官方圖片讀取失敗提示有競態：圖片 error 事件若早於掛載後的 effect，失敗狀態會被清回 false，提示不出現。React 19 下這讓發布 job 的前端測試偶發失敗（Pages chain #2710、#2770，該輪不部署）。改為在 render 時依圖片網址重設失敗狀態；前端讀取的 JSON 與路徑不變。
 - 2026-11-30（`2c90309`）：GitHub Actions 升級到 Node 24 版本（checkout、setup-python、setup-node v7，configure-pages v6，download-artifact v8，upload-artifact v7，upload-pages-artifact v5，deploy-pages v5，dependency-review-action 5.0.1）。workflow 用到的輸入與輸出不變，快照與 scheduler-state artifact 的格式不變。同日 `0c32c83` 只在 Dependabot 設定中忽略 bitstring 4 以上。
+- 2026-12-14（`fix/relay-handoff-fallback-seed`，基準 `e4da4c3`）：交棒 POST 查證不到時，relay 改送一次備援 seed，不再直接停止等 cron（12/07、12/10 兩次中斷各約 9 小時 20 分與 6 小時 35 分），見第 13 節。只改 `chain_controller.py` 的交棒失敗處理；發布、快照、到期任務與 workflow 都不變。
 - **維護要求：之後修改資料流、Fetcher、恢復／發布或前端讀取行為時，應同步更新本文件、盤點日期與程式基準。**
 
 HANDOFF.md、AGENTS.md 與本機 .runtime 驗收證據不納入版本控制，所以本文件只以純文字提到它們，不做連結。
@@ -342,13 +343,21 @@ latest 先獨立驗證／原子發布，history pending、缺圖或寫入失敗�
 - POST 本身回傳明確的 HTTP 錯誤（429／5xx 以外，例如 422、404、403）代表未建立 run：不查證、不重送，報 `dispatch_rejected_<code>` 並以代碼 1 停止（例如 inputs 不相容時保持紅色）。逾時、5xx、429、回應截斷及其他非 HTTP 狀態的錯誤（例如壞 JSON、body 過大、redirect）都算結果不明而進入查證。
 - POST 之後的讀取若為 `api_transport_or_retry_exhausted`，或 total_count 與筆數暫時不一致的 `incomplete_run_query`，當作本輪未查到，不立即停止；超過 100 筆與其他錯誤照舊停止。查證開始 120 秒後不再開始新一輪；這不是硬上限，最後一輪仍可能用完各 GET 的重試（極端慢讀時多數分鐘）。
 - **發布**查證不到時不重送，回報 `update_unconfirmed`（註明 POST 已受理或結果不明），照常等到 600 秒並發出下一個 relay。若該發布 run 其實存在，下一輪會因 busy 或 600 秒 cadence 不追加；即使清單仍看不到而派出不同識別碼的發布，兩者也由 `pages-manual` 鎖先後執行，不會同時部署；同識別碼若出現兩份，admission 仍略過較晚者。
-- **下一 relay** 查證不到時同樣不重送，回報 `next_relay_unconfirmed` 與 `next_request` 後仍以代碼 1 結束（保留紅色提示）。POST 已受理時下一 relay 多半已排在 `weather-relay` 鎖後，接力會繼續；POST 結果不明且確實沒有建立時，才需等 cron 恢復。
+- **下一 relay** 查證不到時同樣不重送該交棒，回報 `next_relay_unconfirmed` 與 `next_request`，接著改送**一次備援 seed**（見下方 2026-12-14 起的規則）。備援 seed 也確認不到時，仍以代碼 1 結束（保留紅色提示），需等 cron 或手動 seed 恢復。
 - 觀察發布子 run 結果的單次讀取若為上述暫時性錯誤，只記錄 not observed，不阻擋交棒；身分不符或其他錯誤仍停止。
 
 2026-11-20 起（Relay 44631504533，11/19 22:45Z：入口第一個 busy 查詢的 `total_count` 在 2／4 秒重讀後仍與筆數不符，報 `incomplete_run_query` 停止，沒有交棒，直到 01:15Z cron seed 才接回，約 2.5 小時沒有發布）：
 - **發布 POST 之前**的發布狀態讀取，即入口 busy 查詢、600 秒內最近自動派發查詢、cadence 等待後的 busy 重查，以及派發發布前的同識別碼查詢與 busy 查詢，若遇上述暫時性錯誤（`api_transport_or_retry_exhausted`，含 429／5xx 重試用完；或 `incomplete_run_query`，即重讀後仍不一致，或清單文件格式不符，後者不重讀，與 POST 後查證的判定相同），本輪**不派發發布**，回報 `update: not dispatched; publisher state unknown (<錯誤>)…`。狀態不明時不盲目派發，本輪不重試、不補派；照常等到 600 秒並發出下一個 relay，由下一輪重新判斷 busy 與 cadence（每輪最多一次發布，不追趕）。部分 busy 結果不當作完整結果回報。
 - 超過 100 筆（`TooManyRuns`）、壞紀錄、429／5xx 以外的 HTTP 錯誤（例如 401／403／404）等非暫時性錯誤照舊停止。暫時性錯誤跳過發布時，每次另印一則 GitHub Actions `::warning::` 標註（標題 `Relay update skipped`），run 仍是綠色（exit 0），但 run 頁面的 Annotations 會顯示黃色警告；暫時性錯誤若一直不消失，就會每輪都出現這則警告而不發布。控制器開關讀取（`enabled()`）失敗照舊停止（無法確認就停止）；發布 POST 之後的查證規則不變。
 - **下一 relay 的派發前同識別碼查詢沒有放寬**：遇暫時性錯誤仍以代碼 1 停止，不 POST，需等 cron 恢復（重試這段需另行設計，列為待辦）。發布 admission 也不變。
+
+2026-12-14 起（`fix/relay-handoff-fallback-seed`）：交棒查證不到時改送一次備援 seed。兩次線上中斷都發生在交棒 POST **之後**，step summary 都是 `safe_stop: dispatch_unconfirmed_no_resend`：Relay 47899084871（12/07 19:09Z）的 POST 已建立 Relay 47900064302，但它一直停在 queued、標題未展開，從未開始執行；Relay 48556926964（12/10 13:29Z）的 POST 傳輸失敗（`api_transport_or_retry_exhausted`），實際沒有建立 run。cron `3-59/10` 在 12/01–12/14 只建立了 27 次（理論上約 2,000 次），所以兩次分別約 9 小時 20 分與 6 小時 35 分後才接回。
+- 交棒 `Unconfirmed` 後，`fallback_seed()` 先讀控制器開關，再列出本 relay 建立以來的所有 relay run（記下既有 ID，含卡住、標題仍是 workflow 名稱的交棒 run），再讀一次開關，然後 POST 一次不帶 `relay_request_id` 的 dispatch，效果等同手動 seed。每輪最多這一次備援 POST，不重送、不迴圈。
+- 確認方式：只有標題已展開為 `Relay seed <自己的 run ID>` 的 run 才算確認。POST 回應若帶 `workflow_run_id`（且不是既有 ID），先以 ID 直接查：ID、branch、event（`workflow_dispatch`）、created_at 不符，或標題既不是該 seed 標題也不是尚未展開的 workflow 名稱 `Weather automatic relay`，即 `untrusted_dispatch_response` 停止；標題尚未展開時繼續查證。另看列表中新出現的 seed：預設分支、event 為 `schedule` 或 `workflow_dispatch`。標題仍是 workflow 名稱的 run 不算（可能是 POST 前列表漏看的卡住交棒，或同樣卡住、不會執行的 seed），`Relay r…` 交棒、其他分支與 POST 前已存在的 run 也不算。期間自然出現的 cron 或手動 seed 算數。查證輪數與 120 秒預算與一般派發相同，列表暫時性錯誤與以 ID 讀到 404 當作未查到。
+- 備援 seed 確認後 relay 以代碼 0 結束，回報 `fallback_seed: <id>:<status>; the chain continues from this seed`，並印一則 `::warning::`（標題 `Relay hand-off fallback`），讓 run 頁面顯示黃色警告。開關在備援期間被停用時即停止、不 POST（之後也不再查證），結果與其他停用路徑相同：`relay_stopped`，代碼 0（綠色）。POST 前的列表讀取遇暫時性錯誤時不送 seed（`fallback_seed: not sent…`）；POST 被明確拒絕（`rejected (api_http_<code>)`）或確認不到（`sent but not confirmed`）時都不重送，維持紅色（代碼 1，`safe_stop: dispatch_unconfirmed_no_resend`）。備援中的開關讀取若遇暫時性錯誤，照 `dispatch()` 慣例停止，`safe_stop` 會是該讀取錯誤，同樣是紅色。
+- 為什麼不會變成兩條接力：`weather-relay` 併發鎖最多一個執行中、一個等待中，新的等待請求會取代舊的（GitHub 註記 `Canceling since a higher priority waiting request for weather-relay exists`，12/01 以來 25 次 cron seed 就是這樣被合併）。若原本的交棒 run 之後仍啟動，會和備援 seed 合併；發布前 relay 照常檢查 busy 與 600 秒 cadence，發布 admission 仍拒絕同識別碼的較晚 run。
+- 時間：一般情況是 600 秒等待、交棒查證與 seed 查證各約 60–120 秒，在 relay job 18 分鐘上限內。GET 很慢（每次重試用滿）或 cadence 等待把交棒推遲時，可能逼近或超過上限而被取消：取消若發生在 seed POST 之前，與修正前相同，只能等 cron；若在 seed POST 之後，seed 可能已建立，接力仍可能繼續。另外，合法 seed 的標題若超過查證時間才展開，relay 會顯示紅色但接力其實會繼續（寧可誤報紅色，不誤報綠色）。
+- 未驗證：線上 dispatch POST 是否回傳 `workflow_run_id`（未確認，沒有 ID 時只靠列表）；標題未展開的卡住 run 是否占用併發群組的等待位置。備援 seed 本身也卡住時不會被確認，relay 維持紅色，只能等 cron、手動 seed，或原交棒自行恢復。
 
 發布 admission 在原整批鎖內執行：核對 parent workflow／ID／attempt／branch、目前 run 是否出現在完整查詢，已有更早同識別碼 run 則略過 build。剛啟動的 run 可能暫時不在篩選列表中（線上 Pages chain #550 因此停止），2026-11-10 起最多再讀 4 次（間隔 2／4／8／15 秒，約 29 秒，每次間隔重讀開關），仍查不到才報 `current_run_not_in_complete_query`；遲到出現的較早同識別碼 run 仍判為重複而略過。自動請求不允許 rerun 重做抓取，需由新控制器產生新識別碼。普通手動輸入不需控制器或 token 即可通過 admission，原發布校驗照常執行。
 

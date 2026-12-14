@@ -42,6 +42,8 @@ class FakeAPI:
         self.hidden_ids = set()     # Created runs that filtered listings never show.
         self.id_404_reads = 0       # By-ID reads that 404 before the run becomes readable.
         self.failed_posts = set()   # Workflows whose POST fails and creates nothing.
+        self.post_failures = {}     # Workflow -> how many of its next POSTs fail that way.
+        self.stuck_ids = set()      # Created runs whose run-name is never evaluated.
 
     def request(self, method, path, payload=None):
         self.calls.append((method, path))
@@ -50,9 +52,19 @@ class FakeAPI:
             self.posts.append((path, payload))
             workflow = parsed.path.split('/')[-2]
             inputs = payload['inputs']
-            title = ('Pages chain ' + inputs['chain_request_id'] if workflow == chain.PUBLISH
-                     else 'Relay ' + inputs['relay_request_id'])
-            item = record(100 + len(self.posts), workflow, title, 'queued')
+            identifier = 100 + len(self.posts)
+            if workflow == chain.PUBLISH:
+                title = 'Pages chain ' + inputs['chain_request_id']
+            elif inputs.get('relay_request_id'):
+                title = 'Relay ' + inputs['relay_request_id']
+            else:
+                title = chain.SEED_TITLE + str(identifier)
+            if identifier in self.stuck_ids:
+                title = chain.RELAY_NAME
+            item = record(identifier, workflow, title, 'queued')
+            if self.post_failures.get(workflow):
+                self.post_failures[workflow] -= 1
+                raise chain.RelayError('api_transport_or_retry_exhausted')
             if workflow in self.failed_posts:
                 raise chain.RelayError('api_transport_or_retry_exhausted')
             if not self.absent_response:
@@ -99,13 +111,14 @@ class ControllerTests(unittest.TestCase):
         self.elapsed = 0
         self.messages = []
         self.warnings = []
+        self.fallback_warnings = []
         self.env = dict(GITHUB_REPOSITORY='owner/repo', DEFAULT_BRANCH='main',
                         GITHUB_REF='refs/heads/main', GITHUB_RUN_ID='10',
                         GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='schedule',
                         CHAIN_REQUEST_ID='', RELAY_REQUEST_ID='')
         self.controller = chain.Controller(self.api, self.env, clock=lambda: self.elapsed,
             sleep=self.sleep, now=lambda: NOW, report=lambda k, v: self.messages.append((k, v)),
-            warn=self.warnings.append)
+            warn=self.warnings.append, fallback_warn=self.fallback_warnings.append)
 
     def sleep(self, seconds):
         self.assertLessEqual(seconds, 20)
@@ -473,28 +486,393 @@ class UnconfirmedDispatchTests(unittest.TestCase):
         self.assertIn('next_relay', self.keys())
 
     def test_next_relay_unconfirmed_does_not_resend_and_still_fails_visibly(self):
-        self.api.hidden_ids = {102}
+        self.api.hidden_ids = {102, 103}   # Hand-off and the fallback seed both unconfirmed.
         with self.assertRaisesRegex(chain.Unconfirmed, 'dispatch_unconfirmed_no_resend'):
             self.controller.relay()
-        self.assertEqual(len(self.relay_posts()), 1)
+        self.assertEqual(len(self.relay_posts()), 2)   # One hand-off, one seed; nothing more.
+        self.assertNotIn('relay_request_id', self.relay_posts()[1][1]['inputs'])
+        self.assertIn(('fallback_seed', 'sent but not confirmed; no resend'), self.messages)
+        self.assertEqual(self.fallback_warnings, [])
         self.assertIn('pending behind the weather-relay lock', self.message('next_relay_unconfirmed'))
         self.assertEqual(self.message('next_request'), 'r10a1')
         self.assertEqual(self.message('update_run'), 101)
-        self.assertLessEqual(self.elapsed, 600 + chain.RECONCILE_BUDGET)
+        self.assertLessEqual(self.elapsed, 600 + 2 * chain.RECONCILE_BUDGET)
 
     def test_next_relay_post_failure_is_reported_and_not_resent(self):
-        self.api.failed_posts = {chain.RELAY}
+        self.api.failed_posts = {chain.RELAY}   # The seed POST fails too.
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertIn('cron may be needed', self.message('next_relay_unconfirmed'))
+        self.assertIn(('fallback_seed_response', 'api_transport_or_retry_exhausted; reconcile only, no resend'),
+                      self.messages)
+
+    def test_both_dispatches_unconfirmed_still_one_post_each(self):
+        self.api.hidden_ids = {101, 102, 103}
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertEqual((len(self.pages_posts()), len(self.relay_posts())), (1, 2))
+        self.assertIn('update_unconfirmed', self.keys())
+
+    # Hand-off fallback seed (Relay 47899084871 on 2026-12-07, 48556926964 on 2026-12-10).
+
+    def test_incident_hand_off_created_but_never_started_seed_continues(self):
+        self.api.stuck_ids = {102}          # Listed, queued, titled with the workflow name.
+        self.controller.relay()              # Green: no exception.
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertEqual(self.relay_posts()[1][1], {'ref': 'main', 'inputs': {}})
+        self.assertIn('pending behind the weather-relay lock', self.message('next_relay_unconfirmed'))
+        self.assertIn(('fallback_seed', '103:queued; the chain continues from this seed'), self.messages)
+        self.assertEqual(len(self.fallback_warnings), 1)
+        self.assertIn('Relay r10a1', self.fallback_warnings[0])
+        self.assertEqual(self.warnings, [])
+        self.assertLessEqual(self.elapsed, 600 + 2 * chain.RECONCILE_BUDGET + max(chain.RECONCILE_DELAYS))
+
+    def test_incident_hand_off_transport_failure_seed_continues(self):
+        self.api.post_failures = {chain.RELAY: 1}   # Hand-off POST fails; the seed POST works.
+        self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertIn('POST result unknown', self.message('next_relay_unconfirmed'))
+        self.assertIn(('fallback_seed', '103:queued; the chain continues from this seed'), self.messages)
+        self.assertEqual(len(self.fallback_warnings), 1)
+
+    def test_cli_exits_zero_with_warning_when_seed_confirmed(self):
+        self.api.stuck_ids = {102}
+        with patch.dict(os.environ, dict(GITHUB_REPOSITORY='owner/repo'), clear=True), \
+             patch.object(chain, 'GitHub', return_value=self.api), \
+             patch.object(chain, 'Controller', side_effect=lambda api, env: self.controller), \
+             patch.object(chain, 'summary'):
+            self.assertEqual(chain.main(['relay']), 0)
+        self.assertEqual(len(self.fallback_warnings), 1)
+
+    def test_seed_confirmed_by_run_id_from_post(self):
+        self.api.return_run_id = True
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}         # Listing never shows the seed; its ID does.
+        self.controller.relay()
+        self.assertIn(('fallback_seed', '103:queued; the chain continues from this seed'), self.messages)
+
+    def test_seed_id_with_wrong_identity_stops(self):
+        self.api.return_run_id = True
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        def tampered(method, path, payload=None):
+            result = original(method, path, payload)
+            if path == '/actions/runs/103':
+                result['head_branch'] = 'other'
+            return result
+        self.api.request = tampered
+        with self.assertRaisesRegex(chain.RelayError, 'untrusted_dispatch_response'):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 2)
+
+    def test_stuck_hand_off_alone_does_not_count_as_seed(self):
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertEqual(self.fallback_warnings, [])
+
+    def test_seed_listed_late_is_confirmed_within_budget(self):
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        reads = []
+        def late(method, path, payload=None):
+            result = original(method, path, payload)
+            if len(self.relay_posts()) == 2 and '/runs?' in path and chain.RELAY in path:
+                reads.append(path)
+                if len(reads) < 4:
+                    result['workflow_runs'] = [r for r in result['workflow_runs'] if r['id'] != 103]
+                    result['total_count'] = len(result['workflow_runs'])
+            return result
+        self.api.request = late
+        self.controller.relay()
+        self.assertEqual(len(reads), 4)
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertEqual(len(self.fallback_warnings), 1)
+
+    def test_cron_or_manual_seed_arriving_meanwhile_also_counts(self):
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        original = self.api.request
+        def cron_meanwhile(method, path, payload=None):
+            result = original(method, path, payload)
+            if method == 'POST' and len(self.relay_posts()) == 2:   # Arrives after the seed POST.
+                cron = record(150, chain.RELAY, chain.SEED_TITLE + '150', 'pending')
+                cron['event'] = 'schedule'
+                self.api.rows.append(cron)
+            return result
+        self.api.request = cron_meanwhile
+        self.controller.relay()
+        self.assertIn(('fallback_seed', '150:pending; the chain continues from this seed'), self.messages)
+
+    def test_other_hand_offs_and_branches_do_not_count_as_seed(self):
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        original = self.api.request
+        def others_meanwhile(method, path, payload=None):
+            result = original(method, path, payload)
+            if method == 'POST' and len(self.relay_posts()) == 2:
+                other = record(150, chain.RELAY, 'Relay r99a1', 'pending')
+                branch = record(151, chain.RELAY, chain.SEED_TITLE + '151', 'pending')
+                branch['head_branch'] = 'feature'
+                push = record(152, chain.RELAY, chain.SEED_TITLE + '152', 'pending')
+                push['event'] = 'push'
+                self.api.rows += [other, branch, push]
+            return result
+        self.api.request = others_meanwhile
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+
+    def test_disabled_before_seed_stops_without_seed_post(self):
+        self.api.stuck_ids = {102}
+        after = []
+        original = self.api.request
+        def disable_after_hand_off(method, path, payload=None):
+            if 'next_relay_unconfirmed' in self.keys():
+                after.append(path)
+                if path == '/actions/workflows/' + chain.RELAY:
+                    self.api.active = False      # Disabled after the hand-off gave up.
+            return original(method, path, payload)
+        self.api.request = disable_after_hand_off
+        with self.assertRaisesRegex(chain.Stopped, 'controller_not_active'):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 1)
+        self.assertEqual(after, ['/actions/workflows/' + chain.RELAY])   # Checked before any read.
+        self.assertNotIn('fallback_seed', self.keys())
+
+    def test_disabled_between_seed_listing_and_post_sends_nothing(self):
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        def disable_after_listing(method, path, payload=None):
+            result = original(method, path, payload)
+            if 'next_relay_unconfirmed' in self.keys() and '/runs?' in path and chain.RELAY in path:
+                self.api.active = False
+            return result
+        self.api.request = disable_after_listing
+        with self.assertRaisesRegex(chain.Stopped, 'controller_not_active'):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 1)
+
+    def test_seed_listing_failure_before_post_sends_nothing(self):
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        def flaky(method, path, payload=None):
+            if len(self.relay_posts()) == 1 and '/runs?' in path and chain.RELAY in path:
+                raise chain.RelayError('api_transport_or_retry_exhausted')
+            return original(method, path, payload)
+        self.api.request = flaky
         with self.assertRaises(chain.Unconfirmed):
             self.controller.relay()
         self.assertEqual(len(self.relay_posts()), 1)
-        self.assertIn('cron may be needed', self.message('next_relay_unconfirmed'))
+        self.assertIn('not sent; relay listing unavailable', self.message('fallback_seed'))
 
-    def test_both_dispatches_unconfirmed_still_one_post_each(self):
-        self.api.hidden_ids = {101, 102}
+    def test_seed_post_rejected_is_not_resent(self):
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        def reject_seed(method, path, payload=None):
+            if method == 'POST' and chain.RELAY in path and len(self.relay_posts()) == 1:
+                self.api.posts.append((path, payload))
+                raise chain.RelayError('api_http_422')
+            return original(method, path, payload)
+        self.api.request = reject_seed
         with self.assertRaises(chain.Unconfirmed):
             self.controller.relay()
-        self.assertEqual((len(self.pages_posts()), len(self.relay_posts())), (1, 1))
-        self.assertIn('update_unconfirmed', self.keys())
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertIn('rejected (api_http_422)', self.message('fallback_seed'))
+
+    def test_seed_relay_runs_as_a_normal_seed(self):
+        self.api.stuck_ids = {102}
+        self.controller.relay()
+        self.env.update(GITHUB_RUN_ID='103', GITHUB_EVENT_NAME='workflow_dispatch', RELAY_REQUEST_ID='')
+        next(r for r in self.api.rows if r['id'] == 103)['status'] = 'in_progress'
+        self.messages.clear()
+        self.elapsed = 0
+        self.controller.relay()
+        self.assertIn(('relay_parent_request', 'cron/manual seed'), self.messages)
+        self.assertIn('next_relay', self.keys())
+
+    def test_stuck_seed_is_not_confirmed_and_stays_red(self):
+        self.api.stuck_ids = {102, 103}      # The seed never starts either (title never evaluated).
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 2)
+        self.assertEqual(self.fallback_warnings, [])
+
+    def test_hand_off_missed_by_pre_post_listing_is_not_taken_for_the_seed(self):
+        # Review P1: the stuck hand-off appears only after the pre-POST listing, the seed
+        # POST creates nothing. Its title is the workflow name, so it must not count.
+        self.api.stuck_ids = {102}
+        self.api.post_failures = {chain.RELAY: 0}
+        original = self.api.request
+        state = {'listed': 0}
+        def late_hand_off(method, path, payload=None):
+            if method == 'POST' and len(self.relay_posts()) == 1:
+                self.api.posts.append((path, payload))
+                raise chain.RelayError('api_transport_or_retry_exhausted')   # Seed: nothing created.
+            result = original(method, path, payload)
+            if 'next_relay_unconfirmed' in self.keys() and '/runs?' in path and chain.RELAY in path:
+                state['listed'] += 1
+                if state['listed'] == 1:     # The pre-POST listing misses run 102.
+                    result['workflow_runs'] = [r for r in result['workflow_runs'] if r['id'] != 102]
+                    result['total_count'] = len(result['workflow_runs'])
+            return result
+        self.api.request = late_hand_off
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertEqual(self.fallback_warnings, [])
+        self.assertIn(('fallback_seed', 'sent but not confirmed; no resend'), self.messages)
+
+    def test_seed_run_id_equal_to_existing_run_is_ignored(self):
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        original = self.api.request
+        def stale_id(method, path, payload=None):
+            result = original(method, path, payload)
+            if method == 'POST' and len(self.relay_posts()) == 2:
+                return {'workflow_run_id': 102}          # An ID that already existed.
+            return result
+        self.api.request = stale_id
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertNotIn('/actions/runs/102', [p for m, p in self.api.calls][-20:])
+
+    def test_seed_id_identity_checks(self):
+        for field, value in (('event', 'push'), ('id', 999), ('created_at', '2020-01-01T00:00:00+00:00'),
+                             ('display_title', 'Relay r99a1')):
+            with self.subTest(field=field):
+                self.setUp()
+                self.api.return_run_id = True
+                self.api.stuck_ids = {102}
+                original = self.api.request
+                def tampered(method, path, payload=None, field=field, value=value, original=original):
+                    result = original(method, path, payload)
+                    if path == '/actions/runs/103':
+                        result[field] = value
+                    return result
+                self.api.request = tampered
+                with self.assertRaisesRegex(chain.RelayError, 'untrusted_dispatch_response'):
+                    self.controller.relay()
+                self.assertEqual(len(self.relay_posts()), 2)
+
+    def test_seed_id_404_then_listed(self):
+        self.api.return_run_id = True
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        def missing_by_id(method, path, payload=None):
+            if path == '/actions/runs/103':
+                raise chain.RelayError('api_http_404')
+            return original(method, path, payload)
+        self.api.request = missing_by_id
+        self.controller.relay()
+        self.assertIn(('fallback_seed', '103:queued; the chain continues from this seed'), self.messages)
+
+    def test_seed_id_transient_read_falls_back_to_listing(self):
+        self.api.return_run_id = True
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        def flaky_by_id(method, path, payload=None):
+            if path == '/actions/runs/103':
+                raise chain.RelayError('api_transport_or_retry_exhausted')
+            return original(method, path, payload)
+        self.api.request = flaky_by_id
+        self.controller.relay()
+        self.assertIn(('fallback_seed', '103:queued; the chain continues from this seed'), self.messages)
+
+    def test_seed_id_title_not_evaluated_keeps_reading(self):
+        self.api.return_run_id = True
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        original = self.api.request
+        reads = []
+        def untitled(method, path, payload=None):
+            result = original(method, path, payload)
+            if path == '/actions/runs/103':
+                reads.append(path)
+                if len(reads) < 3:
+                    result['display_title'] = chain.RELAY_NAME
+            return result
+        self.api.request = untitled
+        self.controller.relay()
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(len(self.fallback_warnings), 1)
+
+    def test_seed_post_rejected_does_not_reconcile(self):
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        after = []
+        def reject_seed(method, path, payload=None):
+            if len(self.relay_posts()) == 2:
+                after.append(path)
+            if method == 'POST' and chain.RELAY in path and len(self.relay_posts()) == 1:
+                self.api.posts.append((path, payload))
+                raise chain.RelayError('api_http_403')
+            return original(method, path, payload)
+        self.api.request = reject_seed
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertEqual(after, [])
+        self.assertEqual(self.elapsed, 600 + sum(chain.RECONCILE_DELAYS))   # Only the hand-off reconcile slept.
+
+    def test_disabled_during_seed_reconcile_stops(self):
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        original = self.api.request
+        def disable_later(method, path, payload=None):
+            if len(self.relay_posts()) == 2 and path == '/actions/workflows/' + chain.RELAY:
+                self.api.active = False
+            return original(method, path, payload)
+        self.api.request = disable_later
+        with self.assertRaisesRegex(chain.Stopped, 'controller_not_active'):
+            self.controller.relay()
+        self.assertEqual(len(self.relay_posts()), 2)
+
+    def test_transient_listing_during_seed_reconcile_is_a_miss(self):
+        self.api.stuck_ids = {102}
+        original = self.api.request
+        failures = []
+        def flaky(method, path, payload=None):
+            if len(self.relay_posts()) == 2 and '/runs?' in path and chain.RELAY in path and len(failures) < 2:
+                failures.append(path)
+                raise chain.RelayError('incomplete_run_query')
+            return original(method, path, payload)
+        self.api.request = flaky
+        self.controller.relay()
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(len(self.fallback_warnings), 1)
+
+    def test_seed_reconcile_budget_bounds_slow_reads(self):
+        self.api.stuck_ids = {102}
+        self.api.hidden_ids = {103}
+        original = self.controller.seed_runs
+        reads = []
+        def slow(*args):
+            self.elapsed += 30
+            reads.append(args)
+            return original(*args)
+        self.controller.seed_runs = slow
+        start = []
+        original_fallback = self.controller.fallback_seed
+        def timed(since):
+            start.append(self.elapsed)
+            return original_fallback(since)
+        self.controller.fallback_seed = timed
+        with self.assertRaises(chain.Unconfirmed):
+            self.controller.relay()
+        self.assertLess(len(reads), len(chain.RECONCILE_DELAYS) + 1)
+        self.assertLessEqual(self.elapsed - start[0], chain.RECONCILE_BUDGET + 30 + max(chain.RECONCILE_DELAYS))
+
+    def test_fallback_warning_annotation_format(self):
+        with patch('builtins.print') as output:
+            chain.fallback_warning('a%b\nc')
+        output.assert_called_once_with('::warning title=Relay hand-off fallback::a%25b%0Ac', flush=True)
+
+    def test_relay_name_matches_workflow(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows' / chain.RELAY).read_text(encoding='utf-8')
+        self.assertIn('\nname: ' + chain.RELAY_NAME + '\n', '\n' + workflow)
+        self.assertIn("format('Relay seed {0}', github.run_id)", workflow)
+        self.assertEqual(chain.SEED_TITLE, 'Relay seed ')
 
     def test_cli_exit_codes_for_unconfirmed_dispatches(self):
         self.api.hidden_ids = {101}
@@ -505,7 +883,7 @@ class UnconfirmedDispatchTests(unittest.TestCase):
             self.assertEqual(chain.main(['relay']), 0)  # Pages unconfirmed: relay handed off.
         self.assertIn('next_relay', self.keys())
         self.setUp()
-        self.api.hidden_ids = {102}
+        self.api.hidden_ids = {102, 103}
         with patch.dict(os.environ, dict(GITHUB_REPOSITORY='owner/repo'), clear=True), \
              patch.object(chain, 'GitHub', return_value=self.api), \
              patch.object(chain, 'Controller', side_effect=lambda api, env: self.controller), \
