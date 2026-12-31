@@ -69,6 +69,23 @@ class RankingTests(unittest.TestCase):
             else:
                 self.fail('Must fail safely')
 
+    def test_api_request_carrying_key_keeps_certificate_verification(self):
+        from src.services.rainfall_observation_service import CWA_RAINFALL_API_URL, RainfallObservationService
+        import requests
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"records": {"Station": []}}'
+        response._content_consumed = True
+        # Patched below http_get, so this sees what really reaches requests.
+        with patch.dict(os.environ, {'CWA_API_KEY': 'test-key'}), \
+             patch('requests.get', return_value=response) as get:
+            self.assertEqual(RainfallObservationService().fetch_observations(), [])
+        get.assert_called_once()
+        self.assertEqual(get.call_args.args[0], CWA_RAINFALL_API_URL)
+        self.assertTrue(CWA_RAINFALL_API_URL.startswith('https://'))
+        self.assertEqual(get.call_args.kwargs['params']['Authorization'], 'test-key')
+        self.assertIs(get.call_args.kwargs.get('verify', True), True)
+
     def test_observation_fetch_import_is_database_free(self):
         script = "import src.rainfall_rankings,sys; assert not any(n in sys.modules for n in ('sqlite3','src.db','src.config','flask'))"
         result = subprocess.run([sys.executable, '-B', '-c', script], cwd=Path(__file__).resolve().parents[1],

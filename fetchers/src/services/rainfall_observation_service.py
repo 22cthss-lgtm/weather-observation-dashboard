@@ -6,10 +6,6 @@ from typing import Any
 import requests
 
 from ..http_client import http_get
-import urllib3
-
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 CWA_RAINFALL_DATASET_ID = "O-A0002-001"
 CWA_RAINFALL_API_URL = f"https://opendata.cwa.gov.tw/api/v1/rest/datastore/{CWA_RAINFALL_DATASET_ID}"
@@ -109,7 +105,6 @@ class RainfallObservationService:
                 CWA_RAINFALL_API_URL,
                 params={"Authorization": api_key, "format": "JSON"},
                 timeout=15,
-                verify=False,
             )
             response.raise_for_status()
         except requests.RequestException:
